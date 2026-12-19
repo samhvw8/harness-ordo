@@ -149,10 +149,13 @@ func UpgradeLegacyCcp(opts LegacyMigrateOptions) (*LegacyMigrateReport, error) {
 	// Step e: Rename antigravity-cli-ccp-* -> antigravity-cli-hordo-*.
 	migrateAgyDataDirs(geminiDir, opts.DryRun, report)
 
-	// Step f: State ledger path rewrite, plugins/ccp cleanup, state/render removal, and harness symlink repoint.
+	// Step f: Hook command path rewrites, state ledger path rewrite, plugins/ccp cleanup, and harness symlink repoint.
 	agyConfigDir := ""
 	if geminiDir != "" {
 		agyConfigDir = filepath.Join(geminiDir, "config")
+	}
+	if err := migrateHookCommandPaths(inspectDir, legacyDir, hordoDir, opts.DryRun, report); err != nil {
+		return report, err
 	}
 	stateMigrated, err := migrateStateAndPlugins(inspectDir, legacyDir, hordoDir, agyConfigDir, opts.DryRun, report)
 	if err != nil {
@@ -513,19 +516,65 @@ func migrateStateAndPlugins(inspectDir, legacyDir, hordoDir, agyConfigDir string
 		}
 	}
 
-	inspectRender := filepath.Join(inspectDir, "state", "render")
-	if info, err := os.Stat(inspectRender); err == nil && info.IsDir() {
-		targetRender := filepath.Join(hordoDir, "state", "render")
-		changed = true
-		report.Actions = append(report.Actions, fmt.Sprintf("Remove stale render cache %s", targetRender))
+	return changed, nil
+}
+
+func migrateHookCommandPaths(inspectDir, legacyDir, hordoDir string, dryRun bool, report *LegacyMigrateReport) error {
+	var candidates []string
+	for _, pattern := range []string{
+		filepath.Join(inspectDir, "profiles", "*", "settings.json"),
+		filepath.Join(inspectDir, "hub", "hooks", "*", "hooks.json"),
+	} {
+		matches, _ := filepath.Glob(pattern)
+		candidates = append(candidates, matches...)
+	}
+	sort.Strings(candidates)
+
+	cleanLegacy := filepath.Clean(legacyDir)
+	cleanHordo := filepath.Clean(hordoDir)
+	sep := string(filepath.Separator)
+	pairs := []string{
+		"$HOME/.ccp/", "$HOME/.hordo/",
+		"${HOME}/.ccp/", "${HOME}/.hordo/",
+		"~/.ccp/", "~/.hordo/",
+	}
+	if cleanLegacy != "" && cleanHordo != "" && cleanLegacy != cleanHordo {
+		pairs = append(pairs, cleanLegacy+sep, cleanHordo+sep)
+		if slashLegacy, slashHordo := filepath.ToSlash(cleanLegacy)+"/", filepath.ToSlash(cleanHordo)+"/"; slashLegacy != cleanLegacy+sep {
+			pairs = append(pairs, slashLegacy, slashHordo)
+		}
+	}
+	replacer := strings.NewReplacer(pairs...)
+
+	for _, srcPath := range candidates {
+		resolved := srcPath
+		if r, err := filepath.EvalSymlinks(srcPath); err == nil && r != "" {
+			resolved = r
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(resolved)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", resolved, err)
+		}
+		updated := replacer.Replace(string(raw))
+		if updated == string(raw) {
+			continue
+		}
+		displayPath := resolved
+		if rel, err := filepath.Rel(inspectDir, resolved); err == nil && !strings.HasPrefix(rel, ".."+sep) && rel != ".." {
+			displayPath = filepath.Join(hordoDir, rel)
+		}
+		report.Actions = append(report.Actions, fmt.Sprintf("Rewrite legacy hook paths in %s", displayPath))
 		if !dryRun {
-			if err := os.RemoveAll(targetRender); err != nil {
-				return changed, fmt.Errorf("remove %s: %w", targetRender, err)
+			if err := store.WriteAtomic(resolved, []byte(updated), info.Mode().Perm()); err != nil {
+				return fmt.Errorf("write %s: %w", resolved, err)
 			}
 		}
 	}
-
-	return changed, nil
+	return nil
 }
 
 func collectStateJSONFiles(inspectDir string) []string {

@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-19
+* 22:49 **Update**: Preserve live state/render dirs and rewrite hook command paths during hordo migrate
 * 08:42 **Update**: Rebranded cmd/* to hordo and implemented idempotent ccp-to-hordo migration (hordo migrate)
 * 08:06 **Decision**: Rebranded claude-code-profile (ccp) to Harness Ordo (hordo) at v0.73.0 across CLAUDE.md, .claude-plugin/plugin.json, skills/hordo/SKILL.md, verify/formal/, and .okf/; added decisions/rebrand-harness-ordo.md covering ~/.hordo, hordo.toml/hordo.lock, HORDO_* env vars, plugins/hordo, and idempotent hordo migrate + legacy fallback.
 

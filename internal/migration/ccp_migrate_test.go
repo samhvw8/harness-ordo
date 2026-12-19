@@ -66,6 +66,7 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 
 	for _, d := range []string{
 		filepath.Join(legacyDir, "hub", "skills", "s1"),
+		filepath.Join(legacyDir, "hub", "hooks", "guard"),
 		filepath.Join(legacyDir, "profiles", "default", "skills"),
 		filepath.Join(legacyDir, "profiles", "work", "skills"),
 		filepath.Join(legacyDir, "profiles", "shared"),
@@ -76,7 +77,7 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 		filepath.Join(geminiDir, "antigravity-cli-ccp-agt1"),
 		filepath.Join(agyCfgDir, "plugins", "ccp"),
 		filepath.Join(agyCfgDir, "plugins", "user-plugin"),
-		dotsDir,
+		filepath.Join(dotsDir, "profiles", "default"),
 		projDir,
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -84,12 +85,25 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 		}
 	}
 
-	// Dotfile-symlinked ccp.toml + local ccp.lock.
+	// Dotfile-symlinked ccp.toml + dotfile-symlinked settings.json + local settings.json/hooks.json/ccp.lock.
 	dotToml := filepath.Join(dotsDir, "ccp.toml")
 	if err := os.WriteFile(dotToml, []byte("default_registry = \"skills.sh\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(dotToml, filepath.Join(legacyDir, "ccp.toml")); err != nil {
+		t.Fatal(err)
+	}
+	dotDefaultSettings := filepath.Join(dotsDir, "profiles", "default", "settings.json")
+	if err := os.WriteFile(dotDefaultSettings, []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"\"$HOME/.ccp/hub/skills/impeccable/scripts/impeccable\" hook"}]}]}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dotDefaultSettings, filepath.Join(legacyDir, "profiles", "default", "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "profiles", "work", "settings.json"), []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+legacyDir+`/profiles/work/hooks/stop.sh"}]}]}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "hub", "hooks", "guard", "hooks.json"), []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"$HOME/.ccp/hub/hooks/guard/check.sh"}]}]}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(legacyDir, "ccp.lock"), []byte("version = 1\n"), 0o644); err != nil {
@@ -217,8 +231,8 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 		"Copy Keychain item",
 		"antigravity-cli-ccp-agt1",
 		"Rewrite legacy paths",
+		"Rewrite legacy hook paths",
 		"plugins/ccp",
-		"state/render",
 		"Re-sync opted-in harness codex",
 		"Re-sync opted-in harness agy",
 		"Re-sync opted-in harness omp",
@@ -227,6 +241,11 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 		if !strings.Contains(joinedDry, want) {
 			t.Errorf("dry-run actions missing %q:\n%s", want, joinedDry)
 		}
+	}
+
+	// Verify dry-run kept hook files untouched.
+	if rawDotSettings, _ := os.ReadFile(dotDefaultSettings); !strings.Contains(string(rawDotSettings), "$HOME/.ccp/") {
+		t.Fatalf("dry-run modified symlinked dotfile settings.json: %s", rawDotSettings)
 	}
 
 	// 2. Real migration run.
@@ -300,7 +319,7 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 		t.Errorf("antigravity-cli-ccp-agt1 still exists")
 	}
 
-	// Verify state/agy.json paths rewritten, plugins/ccp owned files removed, user files untouched, state/render removed.
+	// Verify state/agy.json paths rewritten, plugins/ccp owned files removed, user files untouched, state/render preserved, and hook command paths rewritten.
 	agyStateAfter, err := os.ReadFile(filepath.Join(hordoDir, "state", "agy.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -320,8 +339,21 @@ func TestUpgradeLegacyCcp_DryRunFullAndIdempotent(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(agyCfgDir, "plugins", "user-plugin", "plugin.json")); err != nil {
 		t.Errorf("user-plugin was touched: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(hordoDir, "state", "render")); !os.IsNotExist(err) {
-		t.Errorf("state/render cache still exists")
+	if _, err := os.Stat(filepath.Join(hordoDir, "state", "render", "codex", "default")); err != nil {
+		t.Errorf("state/render should be preserved for running harnesses, got err=%v", err)
+	}
+	defaultSettingsLink := filepath.Join(hordoDir, "profiles", "default", "settings.json")
+	if info, err := os.Lstat(defaultSettingsLink); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %s to stay a symlink, got err=%v", defaultSettingsLink, err)
+	}
+	if gotDotSettings, _ := os.ReadFile(dotDefaultSettings); !strings.Contains(string(gotDotSettings), "$HOME/.hordo/hub/skills/impeccable") || strings.Contains(string(gotDotSettings), "$HOME/.ccp/") {
+		t.Errorf("symlinked dotfile settings.json hook path not rewritten: %s", gotDotSettings)
+	}
+	if gotWorkSettings, _ := os.ReadFile(filepath.Join(hordoDir, "profiles", "work", "settings.json")); !strings.Contains(string(gotWorkSettings), hordoDir+"/profiles/work/hooks/stop.sh") || strings.Contains(string(gotWorkSettings), legacyDir) {
+		t.Errorf("work settings.json hook path not rewritten: %s", gotWorkSettings)
+	}
+	if gotHubHook, _ := os.ReadFile(filepath.Join(hordoDir, "hub", "hooks", "guard", "hooks.json")); !strings.Contains(string(gotHubHook), "$HOME/.hordo/hub/hooks/guard/check.sh") || strings.Contains(string(gotHubHook), "$HOME/.ccp/") {
+		t.Errorf("hub hooks.json path not rewritten: %s", gotHubHook)
 	}
 
 	// Verify harnesses re-synced.
