@@ -1,5 +1,8 @@
 # Update Log
 
+## 2026-12-21
+* 15:01 **Update**: Sync repo skills/rules/version metadata to hordo v0.73.1, fix verify.sh errexit bug, add harness/liveness/fuzz/macOS CI coverage
+
 ## 2026-12-19
 * 22:49 **Update**: Preserve live state/render dirs and rewrite hook command paths during hordo migrate
 * 08:42 **Update**: Rebranded cmd/* to hordo and implemented idempotent ccp-to-hordo migration (hordo migrate)

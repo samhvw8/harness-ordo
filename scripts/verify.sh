@@ -11,6 +11,7 @@ CASE_IDS=(
   "profile-and-hub"
   "codex-sync-and-hop"
   "agy-sync-and-hook-adapt"
+  "other-harnesses-sync"
   "workspace-shim-inheritance"
   "account-pools-and-isolation"
   "property-and-formal"
@@ -23,6 +24,7 @@ case_entry() {
     profile-and-hub) echo "hordo profile/hub/status" ;;
     codex-sync-and-hop) echo "hordo codex sync/status/remove" ;;
     agy-sync-and-hook-adapt) echo "hordo agy sync & hook-adapt" ;;
+    other-harnesses-sync) echo "hordo omp/opencode/pi sync" ;;
     workspace-shim-inheritance) echo "plain shims in ~/.hordo/bin" ;;
     account-pools-and-isolation) echo "hordo account add/use/run" ;;
     property-and-formal) echo "Go properties & everystate TLA+" ;;
@@ -36,9 +38,10 @@ case_proof() {
     profile-and-hub) echo "Profile create/link/check/sync/style + status --json succeed on temp hub" ;;
     codex-sync-and-hop) echo "Symlinked SKILL.md routes via codex-skills hop as regular file; idempotent sync + remove" ;;
     agy-sync-and-hook-adapt) echo "model_decision trigger, 64-char MCP limit, and PreToolUse allow+overwrite JSON output" ;;
+    other-harnesses-sync) echo "omp, opencode, and pi sync/status/remove succeed in isolated temp HOME" ;;
     workspace-shim-inheritance) echo "HORDO_<H>_PROFILE > CLAUDE_CONFIG_DIR > global default + HORDO_BYPASS=1 on fake real binaries" ;;
     account-pools-and-isolation) echo "Codex account auth.json symlink + isolated CODEX_HOME config.toml MCP + agy account use" ;;
-    property-and-formal) echo "TestMisePathEntry_Property + everystate TLA+ (2 specs) + Lean 4 (2 proofs)" ;;
+    property-and-formal) echo "TestMisePathEntry_Property + everystate TLA+ (2 specs safety+liveness) + Lean 4 (2 proofs)" ;;
   esac
 }
 
@@ -64,6 +67,28 @@ find_everystate() {
   return 1
 }
 
+find_lean() {
+  local direct
+  direct="${XDG_DATA_HOME:-$HOME/.local/share}/mise/installs/http-lean/4.34.1/bin/lean"
+  if [[ -x "$direct" ]]; then
+    echo "$direct"
+    return 0
+  fi
+  if command -v mise >/dev/null 2>&1; then
+    local resolved
+    resolved="$(mise x http:lean@4.34.1 -- which lean 2>/dev/null || true)"
+    if [[ -n "$resolved" && -x "$resolved" ]]; then
+      echo "$resolved"
+      return 0
+    fi
+  fi
+  if command -v lean >/dev/null 2>&1; then
+    command -v lean
+    return 0
+  fi
+  return 1
+}
+
 run_doctor() {
   local failed=0
   echo "=== Verification Doctor ==="
@@ -80,6 +105,13 @@ run_doctor() {
   else
     printf '  [MISSING] everystate\n'
     echo "    fix: mise use -g github:mattzcarey/everystate"
+    failed=1
+  fi
+  if LEAN_BIN="$(find_lean)"; then
+    printf '  [ok] lean -> %s\n' "$LEAN_BIN"
+  else
+    printf '  [MISSING] lean\n'
+    echo "    fix: mise install http:lean@4.34.1"
     failed=1
   fi
   for opt in codex agy bombadil shellcheck; do
@@ -165,10 +197,11 @@ run_case_ccp_to_hordo_migration() {
     "$r/home/.gemini/config/plugins/ccp" \
     "$r/proj"
   printf -- '---\ndescription: legacy skill\n---\nBody\n' > "$r/home/.ccp/hub/skills/legacy-skill/SKILL.md"
-  printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo ok"}]}]}}\n' > "$r/home/.ccp/hub/hooks/guard/hooks.json"
+  printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh ~/.ccp/hub/hooks/guard/run.sh"}]}]}}\n' > "$r/home/.ccp/hub/hooks/guard/hooks.json"
   printf 'default_registry = "skills.sh"\n' > "$r/home/.ccp/ccp.toml"
   printf 'version = 1\n' > "$r/home/.ccp/ccp.lock"
   printf 'version = 3\nname = "default"\n[hub]\nhooks = ["guard"]\n' > "$r/home/.ccp/profiles/default/profile.toml"
+  printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh $HOME/.ccp/hub/hooks/guard/run.sh"},{"type":"command","command":"sh ~/.ccp/hub/hooks/guard/run.sh"}]}]}}\n' > "$r/home/.ccp/profiles/default/settings.json"
   printf '# Default Ctx\n' > "$r/home/.ccp/profiles/default/CLAUDE.md"
   ln -s "$r/home/.ccp/hub/hooks/guard" "$r/home/.ccp/profiles/default/hooks/guard"
   printf 'version = 3\nname = "work"\n' > "$r/home/.ccp/profiles/work/profile.toml"
@@ -201,7 +234,12 @@ EOF
   test -d "$r/home/.hordo/hub"
   test -f "$r/home/.hordo/hordo.toml"
   test -f "$r/home/.hordo/hordo.lock"
-  test ! -e "$r/home/.hordo/state/render"
+  test -d "$r/home/.hordo/state/render/codex/default"
+  grep -q '\$HOME/\.hordo/hub/hooks/guard/run\.sh' "$r/home/.hordo/profiles/default/settings.json"
+  grep -q '~/\.hordo/hub/hooks/guard/run\.sh' "$r/home/.hordo/profiles/default/settings.json"
+  ! grep -q '\.ccp/' "$r/home/.hordo/profiles/default/settings.json"
+  grep -q '~/\.hordo/hub/hooks/guard/run\.sh' "$r/home/.hordo/hub/hooks/guard/hooks.json"
+  ! grep -q '\.ccp/' "$r/home/.hordo/hub/hooks/guard/hooks.json"
   test "$(readlink "$r/home/.claude")" = ".hordo/profiles/default"
   test -d "$r/home/.gemini/antigravity-cli-hordo-agt1"
   test ! -e "$r/home/.gemini/antigravity-cli-ccp-agt1"
@@ -298,6 +336,41 @@ EOF
   grep -q '"overwrite":{"CommandLine":"echo safe"}' <<<"$adapted"
 }
 
+run_case_other_harnesses_sync() {
+  local r
+  r="$(make_env otherh)"
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" CLAUDE_CONFIG_DIR="" \
+    "$HORDO_BIN" init >/dev/null
+  mkdir -p "$r/home/.hordo/hub/skills/demo-skill" "$r/omp_agent" "$r/xdg" "$r/pi_agent"
+  printf -- '---\ndescription: demo skill\n---\nBody\n' > "$r/home/.hordo/hub/skills/demo-skill/SKILL.md"
+  printf '# Demo Context\n' > "$r/home/.hordo/profiles/default/CLAUDE.md"
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" "$HORDO_BIN" link default skills/demo-skill >/dev/null
+
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" PI_CODING_AGENT_DIR="$r/omp_agent" \
+    "$HORDO_BIN" omp sync default
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" PI_CODING_AGENT_DIR="$r/omp_agent" \
+    "$HORDO_BIN" omp status
+  test -L "$r/omp_agent/skills/demo-skill"
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" PI_CODING_AGENT_DIR="$r/omp_agent" \
+    "$HORDO_BIN" omp remove >/dev/null
+
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" XDG_CONFIG_HOME="$r/xdg" \
+    "$HORDO_BIN" opencode sync default
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" XDG_CONFIG_HOME="$r/xdg" \
+    "$HORDO_BIN" opencode status
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" XDG_CONFIG_HOME="$r/xdg" \
+    "$HORDO_BIN" opencode remove >/dev/null
+
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" PI_CODING_AGENT_DIR="$r/pi_agent" \
+    "$HORDO_BIN" pi sync default
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" PI_CODING_AGENT_DIR="$r/pi_agent" \
+    "$HORDO_BIN" pi status
+  test -L "$r/pi_agent/skills/demo-skill"
+  grep -q "Demo Context" "$r/pi_agent/AGENTS.md"
+  HOME="$r/home" HORDO_DIR="$r/home/.hordo" CCP_DIR="" PI_CODING_AGENT_DIR="$r/pi_agent" \
+    "$HORDO_BIN" pi remove >/dev/null
+}
+
 run_case_workspace_shim_inheritance() {
   local r
   r="$(make_env shims)"
@@ -374,14 +447,14 @@ run_case_property_and_formal() {
   (cd "$ROOT_DIR" && go test ./internal/profile -run TestCodexSync_SymlinkedSkillMDUsesHopLink)
   : > "$OUT_DIR/everystate.txt"
   for spec in ImmutableRenderAndAccount OwnedSyncAndReset; do
-    echo "=== $spec ===" >> "$OUT_DIR/everystate.txt"
+    echo "=== $spec (safety) ===" >> "$OUT_DIR/everystate.txt"
     "$EVERYSTATE_BIN" -config "$ROOT_DIR/verify/formal/${spec}.cfg" "$ROOT_DIR/verify/formal/${spec}.tla" | tee -a "$OUT_DIR/everystate.txt"
+    echo "=== $spec (liveness) ===" >> "$OUT_DIR/everystate.txt"
+    "$EVERYSTATE_BIN" -config "$ROOT_DIR/verify/formal/${spec}_Liveness.cfg" "$ROOT_DIR/verify/formal/${spec}.tla" | tee -a "$OUT_DIR/everystate.txt"
   done
-  local lean_bin="/Users/samhv/.local/share/mise/installs/http-lean/4.34.1/bin/lean"
-  if [[ -x "$lean_bin" ]]; then
-    "$lean_bin" -E warning "$ROOT_DIR/verify/formal/lean/PlanAndPickProofs.lean" >> "$OUT_DIR/everystate.txt"
-    "$lean_bin" -E warning "$ROOT_DIR/verify/formal/lean/TreeAndIsolationProofs.lean" >> "$OUT_DIR/everystate.txt"
-  fi
+  echo "=== Lean 4 proofs ===" >> "$OUT_DIR/everystate.txt"
+  "$LEAN_BIN" -E warning "$ROOT_DIR/verify/formal/lean/PlanAndPickProofs.lean" >> "$OUT_DIR/everystate.txt"
+  "$LEAN_BIN" -E warning "$ROOT_DIR/verify/formal/lean/TreeAndIsolationProofs.lean" >> "$OUT_DIR/everystate.txt"
 }
 
 main() {
@@ -420,7 +493,18 @@ main() {
   if [[ "$mode" == "fuzz" ]]; then
     echo "=== Fuzz & Property Verification ==="
     (cd "$ROOT_DIR" && go test ./cmd -run TestMisePathEntry_Property -count=5)
-    "$EVERYSTATE_BIN" -simulate num=5000 "$ROOT_DIR/verify/formal/ImmutableRenderAndAccount.tla" | tee "$OUT_DIR/everystate-fuzz.txt"
+    (cd "$ROOT_DIR" && go test ./internal/store -run='^$' -fuzz=FuzzWriteAtomicAndSymlink -fuzztime=3s)
+    (cd "$ROOT_DIR" && go test ./internal/hookadapt -run='^$' -fuzz=FuzzHookAdaptCodexAndAgy -fuzztime=3s)
+    (cd "$ROOT_DIR" && go test ./internal/plan -run='^$' -fuzz=FuzzResolvePrecedence -fuzztime=3s)
+    (cd "$ROOT_DIR" && go test ./internal/tree -run='^$' -fuzz=FuzzTreeHashOrderIndependence -fuzztime=3s)
+    (cd "$ROOT_DIR" && go test ./internal/tree -run='^$' -fuzz=FuzzOwnedSyncerStateMachine -fuzztime=3s)
+    (cd "$ROOT_DIR" && go test ./internal/profile -run='^$' -fuzz=FuzzValidateNamesAndCodexRenderDir -fuzztime=3s)
+    (cd "$ROOT_DIR" && go test ./internal/profile -run='^$' -fuzz=FuzzRenderKeyAndFingerprint -fuzztime=3s)
+    : > "$OUT_DIR/everystate-fuzz.txt"
+    for spec in ImmutableRenderAndAccount OwnedSyncAndReset; do
+      echo "=== $spec (simulate) ===" >> "$OUT_DIR/everystate-fuzz.txt"
+      "$EVERYSTATE_BIN" -simulate num=5000 "$ROOT_DIR/verify/formal/${spec}.tla" | tee -a "$OUT_DIR/everystate-fuzz.txt"
+    done
     echo "Fuzz passed."
     exit 0
   fi
@@ -441,7 +525,11 @@ main() {
   for id in "${CASE_IDS[@]}"; do
     printf 'Running %-28s ... ' "$id"
     local log="$CASE_OUT_DIR/${id}.log"
-    if "run_case_${id//-/_}" >"$log" 2>&1; then
+    set +e
+    ( set -euo pipefail; "run_case_${id//-/_}" ) >"$log" 2>&1
+    local rc=$?
+    set -e
+    if (( rc == 0 )); then
       echo "PASS"
       printf 'PASS %-28s (%s)\n' "$id" "$log" >> "$OUT_DIR/summary.txt"
     else
