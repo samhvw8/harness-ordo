@@ -2,10 +2,14 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -132,13 +136,25 @@ func TestAdversarial_SymlinkClobberAndRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 80; i++ {
-				got, err := os.ReadFile(dst)
+				var got []byte
+				var err error
+				for attempt := 0; attempt < 5; attempt++ {
+					got, err = os.ReadFile(dst)
+					// On Darwin APFS, open(2) racing with rename(2) over a symlink can
+					// transiently return EINVAL during vnode reclamation without exposing
+					// a missing-link ENOENT window. Never retry ENOENT or other errors.
+					if runtime.GOOS == "darwin" && errors.Is(err, syscall.EINVAL) && attempt < 4 {
+						runtime.Gosched()
+						continue
+					}
+					break
+				}
 				if err != nil {
 					errs <- err
 					return
 				}
 				if string(got) != "A" && string(got) != "B" {
-					errs <- os.ErrInvalid
+					errs <- fmt.Errorf("unexpected content %q", string(got))
 					return
 				}
 			}
