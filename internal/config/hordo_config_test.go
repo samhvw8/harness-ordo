@@ -97,3 +97,38 @@ func TestHordoConfigAndLock_LegacyFallbackAndSave(t *testing.T) {
 		t.Errorf("hordo.lock header missing:\n%s", lockBytes)
 	}
 }
+
+func TestHordoConfigAndLock_BrokenSymlinkErrors(t *testing.T) {
+	t.Run("broken hordo.toml symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(dir, "missing", ".ccp", "ccp.toml"), filepath.Join(dir, "hordo.toml")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadHordoConfig(dir); err == nil || !strings.Contains(err.Error(), "broken symlink") {
+			t.Fatalf("LoadHordoConfig err = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("broken ccp.toml symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(dir, "missing", ".ccp", "ccp.toml"), filepath.Join(dir, "ccp.toml")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadHordoConfig(dir); err == nil || !strings.Contains(err.Error(), "broken symlink") {
+			t.Fatalf("LoadHordoConfig err = %v, want broken symlink error", err)
+		}
+	})
+
+	t.Run("broken hordo.lock symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "hordo.toml"), []byte("default_registry = \"skills.sh\"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "missing", ".ccp", "ccp.lock"), filepath.Join(dir, "hordo.lock")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadHordoLock(dir); err == nil || !strings.Contains(err.Error(), "broken symlink") {
+			t.Fatalf("LoadHordoLock err = %v, want broken symlink error", err)
+		}
+	})
+}

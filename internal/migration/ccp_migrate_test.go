@@ -557,3 +557,173 @@ func TestUpgradeLegacyCcp_SyncWarningNonFatal(t *testing.T) {
 		t.Errorf("expected sync warning, got %v", report.Warnings)
 	}
 }
+
+func TestUpgradeLegacyCcp_ExternalDotfileSymlinksAndIdempotent(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	hordoDir := filepath.Join(home, ".hordo")
+	dotsHordo := filepath.Join(home, ".dotfiles", "home", ".hordo")
+	dotsCcpLive := filepath.Join(home, ".dotfiles", "home", ".ccp")
+
+	t.Setenv("HOME", home)
+	t.Setenv("HORDO_DIR", hordoDir)
+	t.Setenv("CCP_DIR", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	for _, d := range []string{
+		filepath.Join(hordoDir, "hub", "agents"),
+		filepath.Join(hordoDir, "hub", "skills", "gone"),
+		filepath.Join(hordoDir, "profiles", "default"),
+		filepath.Join(hordoDir, "sources", "third-party"),
+		filepath.Join(hordoDir, "state"),
+		filepath.Join(dotsHordo, "hub", "agents"),
+		filepath.Join(dotsCcpLive, "hub", "agents"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Valid targets in dotfiles home/.hordo.
+	if err := os.WriteFile(filepath.Join(dotsHordo, "hordo.toml"), []byte("default_registry = \"skills.sh\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dotsHordo, "hordo.lock"), []byte("version = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dotsHordo, "hub", "agents", "a.md"), []byte("# agent a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dotsHordo, "hub", "agents", "rel.md"), []byte("# agent rel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Live .ccp symlink target (must remain untouched).
+	if err := os.WriteFile(filepath.Join(dotsCcpLive, "hub", "agents", "live.md"), []byte("# live\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Broken external .ccp symlinks in ~/.hordo.
+	cfgLink := filepath.Join(hordoDir, "hordo.toml")
+	lockLink := filepath.Join(hordoDir, "hordo.lock")
+	absAgentLink := filepath.Join(hordoDir, "hub", "agents", "a.md")
+	relAgentLink := filepath.Join(hordoDir, "hub", "agents", "rel.md")
+	liveAgentLink := filepath.Join(hordoDir, "hub", "agents", "live.md")
+	goneLink := filepath.Join(hordoDir, "hub", "skills", "gone", "SKILL.md")
+	sourceLink := filepath.Join(hordoDir, "sources", "third-party", "link.md")
+
+	if err := os.Symlink(filepath.Join(home, ".dotfiles", "home", ".ccp", "ccp.toml"), cfgLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".dotfiles", "home", ".ccp", "ccp.lock"), lockLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".dotfiles", "home", ".ccp", "hub", "agents", "a.md"), absAgentLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "..", ".dotfiles", "home", ".ccp", "hub", "agents", "rel.md"), relAgentLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dotsCcpLive, "hub", "agents", "live.md"), liveAgentLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".dotfiles", "home", ".ccp", "hub", "skills", "gone", "SKILL.md"), goneLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".dotfiles", "home", ".ccp", "hub", "agents", "a.md"), sourceLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hordoDir, "state", "codex.json"), []byte(`{"profile":"default","files":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := config.ResolvePaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run plans repoint + warns on dangling .ccp link without mutating.
+	var drySynced []string
+	dryReport, err := UpgradeLegacyCcp(LegacyMigrateOptions{
+		Paths:     paths,
+		GeminiDir: filepath.Join(home, ".gemini"),
+		GOOS:      "linux",
+		DryRun:    true,
+		SyncHarness: func(_ *config.Paths, h, prof string) error {
+			drySynced = append(drySynced, h+":"+prof)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dry-run error: %v", err)
+	}
+	if len(drySynced) != 0 {
+		t.Fatalf("dry-run called SyncHarness: %v", drySynced)
+	}
+	if got, _ := os.Readlink(cfgLink); !strings.Contains(got, ".ccp") {
+		t.Fatalf("dry-run modified hordo.toml symlink: %q", got)
+	}
+	if joined := strings.Join(dryReport.Actions, "\n"); !strings.Contains(joined, "Repoint 4 external dotfile symlink(s) from .ccp -> .hordo") {
+		t.Fatalf("dry-run missing external repoint action:\n%s", joined)
+	}
+	if joinedW := strings.Join(dryReport.Warnings, "\n"); !strings.Contains(joinedW, "1 broken symlink(s)") || !strings.Contains(joinedW, "hub/skills/gone/SKILL.md") {
+		t.Fatalf("dry-run missing dangling .ccp warning:\n%s", joinedW)
+	}
+
+	// 2. Apply repoints broken external links, leaves live and sources/ links alone, and triggers SyncHarness.
+	var synced []string
+	applyReport, err := UpgradeLegacyCcp(LegacyMigrateOptions{
+		Paths:     paths,
+		GeminiDir: filepath.Join(home, ".gemini"),
+		GOOS:      "linux",
+		SyncHarness: func(_ *config.Paths, h, prof string) error {
+			synced = append(synced, h+":"+prof)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("apply error: %v", err)
+	}
+	if len(synced) != 1 || synced[0] != "codex:default" {
+		t.Fatalf("synced = %v, want [codex:default]", synced)
+	}
+	if got, _ := os.Readlink(cfgLink); got != filepath.Join(dotsHordo, "hordo.toml") {
+		t.Errorf("hordo.toml symlink = %q, want %q", got, filepath.Join(dotsHordo, "hordo.toml"))
+	}
+	if got, _ := os.Readlink(lockLink); got != filepath.Join(dotsHordo, "hordo.lock") {
+		t.Errorf("hordo.lock symlink = %q, want %q", got, filepath.Join(dotsHordo, "hordo.lock"))
+	}
+	if got, _ := os.Readlink(absAgentLink); got != filepath.Join(dotsHordo, "hub", "agents", "a.md") {
+		t.Errorf("abs agent symlink = %q", got)
+	}
+	if got, _ := os.Readlink(relAgentLink); got != filepath.Join("..", "..", "..", ".dotfiles", "home", ".hordo", "hub", "agents", "rel.md") {
+		t.Errorf("rel agent symlink = %q", got)
+	}
+	if got, _ := os.Readlink(liveAgentLink); got != filepath.Join(dotsCcpLive, "hub", "agents", "live.md") {
+		t.Errorf("live .ccp symlink was changed: %q", got)
+	}
+	if got, _ := os.Readlink(sourceLink); !strings.Contains(got, ".ccp") {
+		t.Errorf("sources/ symlink should be skipped: %q", got)
+	}
+	if joinedW := strings.Join(applyReport.Warnings, "\n"); !strings.Contains(joinedW, "hub/skills/gone/SKILL.md") {
+		t.Errorf("apply missing dangling warning: %s", joinedW)
+	}
+
+	// 3. Re-run after removing gone link reports zero actions and zero warnings.
+	if err := os.Remove(goneLink); err != nil {
+		t.Fatal(err)
+	}
+	reReport, err := UpgradeLegacyCcp(LegacyMigrateOptions{
+		Paths:     paths,
+		GeminiDir: filepath.Join(home, ".gemini"),
+		GOOS:      "linux",
+		SyncHarness: func(_ *config.Paths, h, prof string) error {
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("second apply error: %v", err)
+	}
+	if len(reReport.Actions) != 0 || len(reReport.Warnings) != 0 {
+		t.Fatalf("second run not idempotent: actions=%v warnings=%v", reReport.Actions, reReport.Warnings)
+	}
+}

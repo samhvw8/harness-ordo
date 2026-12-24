@@ -96,7 +96,7 @@ func (r *Registry) Save() error {
 	}
 	ccpConfig, err := config.LoadHordoConfig(r.ccpDir)
 	if err != nil {
-		ccpConfig = config.DefaultHordoConfig()
+		return fmt.Errorf("load hordo.toml: %w", err)
 	}
 	ccpConfig.Sources = make(map[string]config.SourceConfig)
 	lock := &config.HordoLock{Sources: make(map[string]config.LockedSource)}

@@ -908,8 +908,8 @@ func checkSourceItems(paths *config.Paths, fix bool) (issues, fixed int) {
 func checkSourceItemsWriter(w io.Writer, paths *config.Paths, fix bool) (issues, fixed int) {
 	registry, err := source.LoadRegistry(paths.RegistryPath())
 	if err != nil {
-		fmt.Fprintf(w, "SKIP\n  → %v\n", err)
-		return 0, 0
+		fmt.Fprintf(w, "FAIL\n  → %v\n", err)
+		return 1, 0
 	}
 	installer := source.NewInstaller(paths, registry)
 
@@ -1019,6 +1019,40 @@ func checkSourceItemsWriter(w io.Writer, paths *config.Paths, fix bool) (issues,
 	return issues, fixed
 }
 
+func brokenLegacyCcpLinks(paths *config.Paths) []string {
+	candidates := []string{
+		filepath.Join(paths.HordoDir, "hordo.toml"),
+		filepath.Join(paths.HordoDir, "hordo.lock"),
+	}
+	if entries, err := os.ReadDir(paths.ProfilesDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && e.Name() != "shared" {
+				candidates = append(candidates, filepath.Join(paths.ProfilesDir, e.Name(), "profile.toml"))
+			}
+		}
+	}
+	var broken []string
+	for _, p := range candidates {
+		info, err := os.Lstat(p)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			continue
+		}
+		target, err := os.Readlink(p)
+		if err != nil {
+			continue
+		}
+		slash := filepath.ToSlash(target)
+		base := filepath.Base(slash)
+		if strings.Contains(slash, "/.ccp/") || strings.HasSuffix(slash, "/.ccp") || base == "ccp.toml" || base == "ccp.lock" {
+			broken = append(broken, fmt.Sprintf("%s -> %s", p, target))
+		}
+	}
+	return broken
+}
+
 func checkLegacyCcpWriter(w io.Writer, paths *config.Paths) int {
 	legacyVars := migration.LegacyEnvVarsSet()
 	legacyDir := migration.LegacyCcpDir(paths)
@@ -1028,13 +1062,22 @@ func checkLegacyCcpWriter(w io.Writer, paths *config.Paths) int {
 			legacyExists = true
 		}
 	}
-	if len(legacyVars) == 0 && !legacyExists {
+	brokenLinks := brokenLegacyCcpLinks(paths)
+	if len(legacyVars) == 0 && !legacyExists && len(brokenLinks) == 0 {
 		return 0
 	}
 	issues := 0
 	fmt.Fprintln(w, "Checking legacy ccp state... WARN")
 	if legacyExists {
 		fmt.Fprintf(w, "  → legacy %s exists alongside %s; run 'hordo migrate --dry-run' or remove %s once verified\n", legacyDir, paths.HordoDir, legacyDir)
+		issues++
+	}
+	if len(brokenLinks) > 0 {
+		sample := strings.Join(brokenLinks[:min(3, len(brokenLinks))], ", ")
+		if len(brokenLinks) > 3 {
+			sample = fmt.Sprintf("%s, +%d more", sample, len(brokenLinks)-3)
+		}
+		fmt.Fprintf(w, "  → %d broken config/manifest symlink(s) point to legacy .ccp paths (%s); apply your dotfiles or run 'hordo migrate'\n", len(brokenLinks), sample)
 		issues++
 	}
 	if len(legacyVars) > 0 {

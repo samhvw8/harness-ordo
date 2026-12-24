@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -82,15 +83,35 @@ func DefaultHordoConfig() *HordoConfig {
 	}
 }
 
-func LoadHordoConfig(hordoDir string) (*HordoConfig, error) {
-	data, err := os.ReadFile(filepath.Join(hordoDir, "hordo.toml"))
-	if os.IsNotExist(err) {
-		data, err = os.ReadFile(filepath.Join(hordoDir, "ccp.toml"))
+func brokenSymlinkError(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return nil
 	}
+	target, err := os.Readlink(path)
 	if err != nil {
+		return fmt.Errorf("%s is a broken symlink (repair your dotfiles links or run 'hordo migrate')", path)
+	}
+	return fmt.Errorf("%s is a broken symlink -> %s (repair your dotfiles links or run 'hordo migrate')", path, target)
+}
+
+func LoadHordoConfig(hordoDir string) (*HordoConfig, error) {
+	cfgPath := filepath.Join(hordoDir, "hordo.toml")
+	data, err := os.ReadFile(cfgPath)
+	if os.IsNotExist(err) {
+		if linkErr := brokenSymlinkError(cfgPath); linkErr != nil {
+			return nil, linkErr
+		}
+		legacyPath := filepath.Join(hordoDir, "ccp.toml")
+		data, err = os.ReadFile(legacyPath)
 		if os.IsNotExist(err) {
+			if linkErr := brokenSymlinkError(legacyPath); linkErr != nil {
+				return nil, linkErr
+			}
 			return DefaultHordoConfig(), nil
 		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	cfg := DefaultHordoConfig()

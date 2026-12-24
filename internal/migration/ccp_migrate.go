@@ -136,6 +136,9 @@ func UpgradeLegacyCcp(opts LegacyMigrateOptions) (*LegacyMigrateReport, error) {
 		return report, err
 	}
 
+	// Step b2: Repoint internal legacyDir symlinks and broken external .ccp -> .hordo dotfile symlinks.
+	symlinksRepointed := repointMigratedSymlinks(inspectDir, legacyDir, hordoDir, opts.DryRun, report)
+
 	// Step c: Repoint ~/.claude symlink if it points into legacyDir.
 	if err := repointGlobalClaudeSymlink(paths.GlobalClaudeDir, legacyDir, hordoDir, opts.DryRun, report); err != nil {
 		return report, err
@@ -164,7 +167,7 @@ func UpgradeLegacyCcp(opts LegacyMigrateOptions) (*LegacyMigrateReport, error) {
 	harnessLinksRepointed := repointHarnessSymlinks(agyConfigDir, legacyDir, hordoDir, opts.DryRun, report)
 
 	// Step g: Re-sync opted-in harnesses when legacy artifacts or migration changes exist.
-	forceHarnessResync := dirWillMove || stateMigrated || harnessLinksRepointed || len(report.Actions) > 0
+	forceHarnessResync := dirWillMove || symlinksRepointed || stateMigrated || harnessLinksRepointed || len(report.Actions) > 0
 	resyncOptedInHarnesses(paths, inspectDir, agyConfigDir, forceHarnessResync, opts.DryRun, opts.SyncHarness, report)
 
 	// Step h: Rewrite project mise.toml / .mise.toml in Cwd.
@@ -257,6 +260,108 @@ func mergeIntoUninitializedHordoDir(legacyDir, hordoDir string, legacyInfo os.Fi
 		_ = os.Remove(legacyDir)
 	}
 	return nil
+}
+
+func externalCcpCandidate(rawTarget, linkBase string) (string, bool) {
+	parts := strings.Split(filepath.ToSlash(rawTarget), "/")
+	lastIdx := -1
+	for i, seg := range parts {
+		if seg == ".ccp" {
+			lastIdx = i
+		}
+	}
+	if lastIdx == -1 {
+		return "", false
+	}
+	parts[lastIdx] = ".hordo"
+	last := len(parts) - 1
+	switch linkBase {
+	case "ccp.toml", "hordo.toml":
+		if parts[last] == "ccp.toml" {
+			parts[last] = "hordo.toml"
+		}
+	case "ccp.lock", "hordo.lock":
+		if parts[last] == "ccp.lock" {
+			parts[last] = "hordo.lock"
+		}
+	}
+	return filepath.FromSlash(strings.Join(parts, "/")), true
+}
+
+func repointMigratedSymlinks(inspectDir, legacyDir, hordoDir string, dryRun bool, report *LegacyMigrateReport) bool {
+	sourcesDir := filepath.Clean(filepath.Join(inspectDir, "sources"))
+	var repointedInternal, repointedExternal, danglingCcp int
+	var samples []string
+
+	_ = filepath.WalkDir(inspectDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || filepath.Clean(path) == sourcesDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		raw, err := os.Readlink(path)
+		if err != nil {
+			return nil
+		}
+		linkDir := filepath.Dir(path)
+		if next, ok := repointLegacyTarget(raw, linkDir, legacyDir, hordoDir); ok && next != raw {
+			repointedInternal++
+			if !dryRun {
+				_ = store.AtomicSymlink(next, path)
+			}
+			return nil
+		}
+		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+			return nil
+		}
+		candidate, ok := externalCcpCandidate(raw, filepath.Base(path))
+		if !ok {
+			return nil
+		}
+		resolved := candidate
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(linkDir, resolved)
+		}
+		if _, cErr := os.Stat(resolved); cErr == nil {
+			repointedExternal++
+			if !dryRun {
+				_ = store.AtomicSymlink(candidate, path)
+			}
+			return nil
+		}
+		danglingCcp++
+		if len(samples) < 3 {
+			if rel, rErr := filepath.Rel(inspectDir, path); rErr == nil {
+				samples = append(samples, filepath.ToSlash(rel))
+			} else {
+				samples = append(samples, filepath.Base(path))
+			}
+		}
+		return nil
+	})
+
+	if repointedInternal > 0 {
+		report.Actions = append(report.Actions, fmt.Sprintf("Repoint %d internal symlink(s) from %s -> %s", repointedInternal, legacyDir, hordoDir))
+	}
+	if repointedExternal > 0 {
+		report.Actions = append(report.Actions, fmt.Sprintf("Repoint %d external dotfile symlink(s) from .ccp -> .hordo", repointedExternal))
+	}
+	if danglingCcp > 0 {
+		sampleList := strings.Join(samples, ", ")
+		if danglingCcp > len(samples) {
+			sampleList = fmt.Sprintf("%s, +%d more", sampleList, danglingCcp-len(samples))
+		}
+		report.Warnings = append(report.Warnings,
+			fmt.Sprintf("%d broken symlink(s) under %s still point to a legacy .ccp path (%s); apply your dotfiles or run 'hordo bootstrap'", danglingCcp, inspectDir, sampleList))
+	}
+	return repointedInternal > 0 || repointedExternal > 0
 }
 
 func repointInternalSymlinks(root, legacyDir, hordoDir string) {

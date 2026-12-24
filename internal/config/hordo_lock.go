@@ -37,10 +37,24 @@ func LoadHordoLock(hordoDir string) (*HordoLock, error) {
 	lockPath := HordoLockPath(hordoDir)
 	data, err := os.ReadFile(lockPath)
 	if os.IsNotExist(err) {
+		if linkErr := brokenSymlinkError(lockPath); linkErr != nil {
+			return nil, linkErr
+		}
 		legacyPath := filepath.Join(filepath.Dir(lockPath), "ccp.lock")
 		data, err = os.ReadFile(legacyPath)
-		if os.IsNotExist(err) && filepath.Dir(lockPath) != hordoDir {
-			data, err = os.ReadFile(filepath.Join(hordoDir, "ccp.lock"))
+		if os.IsNotExist(err) {
+			if linkErr := brokenSymlinkError(legacyPath); linkErr != nil {
+				return nil, linkErr
+			}
+			if filepath.Dir(lockPath) != hordoDir {
+				fallbackPath := filepath.Join(hordoDir, "ccp.lock")
+				data, err = os.ReadFile(fallbackPath)
+				if os.IsNotExist(err) {
+					if linkErr := brokenSymlinkError(fallbackPath); linkErr != nil {
+						return nil, linkErr
+					}
+				}
+			}
 		}
 	}
 	if err != nil {

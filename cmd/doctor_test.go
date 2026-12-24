@@ -255,3 +255,28 @@ func TestDoctor_OrphanKeychainWarnNeverDeletesOrFix(t *testing.T) {
 		t.Errorf("doctor --fix did not preserve orphan WARN:\n%s", fixOut)
 	}
 }
+
+func TestDoctor_BrokenLegacyCcpConfigSymlinkReportsIssues(t *testing.T) {
+	paths := accountCmdEnv(t, "default")
+	if err := os.Symlink(filepath.Join(paths.HordoDir, "missing", ".ccp", "ccp.toml"), filepath.Join(paths.HordoDir, "hordo.toml")); err != nil {
+		t.Fatal(err)
+	}
+
+	var srcBuf strings.Builder
+	srcIssues, _ := checkSourceItemsWriter(&srcBuf, paths, false)
+	if srcIssues != 1 {
+		t.Fatalf("checkSourceItemsWriter issues = %d, want 1; out=%s", srcIssues, srcBuf.String())
+	}
+	if !strings.Contains(srcBuf.String(), "FAIL") || !strings.Contains(srcBuf.String(), "broken symlink") {
+		t.Errorf("unexpected checkSourceItemsWriter output:\n%s", srcBuf.String())
+	}
+
+	var legBuf strings.Builder
+	legIssues := checkLegacyCcpWriter(&legBuf, paths)
+	if legIssues != 1 {
+		t.Fatalf("checkLegacyCcpWriter issues = %d, want 1; out=%s", legIssues, legBuf.String())
+	}
+	if !strings.Contains(legBuf.String(), "WARN") || !strings.Contains(legBuf.String(), "broken config/manifest symlink(s)") {
+		t.Errorf("unexpected checkLegacyCcpWriter output:\n%s", legBuf.String())
+	}
+}

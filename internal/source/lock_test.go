@@ -138,3 +138,32 @@ func TestRegistrySave_LockBesideLinkedConfig(t *testing.T) {
 		t.Errorf("commit = %q after reload", src.Commit)
 	}
 }
+
+func TestRegistryLoadAndSave_BrokenConfigSymlinkFailsWithoutClobber(t *testing.T) {
+	hordoDir := t.TempDir()
+	brokenTarget := filepath.Join(hordoDir, "missing", ".ccp", "ccp.toml")
+	cfgLink := filepath.Join(hordoDir, "hordo.toml")
+	if err := os.Symlink(brokenTarget, cfgLink); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadRegistry(filepath.Join(hordoDir, "registry.toml")); err == nil || !strings.Contains(err.Error(), "broken symlink") {
+		t.Fatalf("LoadRegistry err = %v, want broken symlink error", err)
+	}
+
+	r := NewRegistry(hordoDir)
+	if err := r.AddSource("o/r", Source{Provider: "git", URL: "u", Path: filepath.Join(hordoDir, "sources", "o--r")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Save(); err == nil || !strings.Contains(err.Error(), "broken symlink") {
+		t.Fatalf("Registry.Save err = %v, want broken symlink error", err)
+	}
+
+	gotTarget, err := os.Readlink(cfgLink)
+	if err != nil {
+		t.Fatalf("hordo.toml symlink was clobbered: %v", err)
+	}
+	if gotTarget != brokenTarget {
+		t.Fatalf("hordo.toml symlink target = %q, want %q", gotTarget, brokenTarget)
+	}
+}
