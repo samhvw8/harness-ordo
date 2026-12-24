@@ -1,5 +1,9 @@
 # Update Log
 
+## 2026-12-24
+* 10:45 **Update**: Release v0.73.2: broken config symlink fail-fast, external .ccp dotfile symlink migration, and doctor checks.
+* 10:37 **Fix**: Fail loudly on broken hordo.toml/ccp.toml/hordo.lock symlinks (LoadHordoConfig, LoadHordoLock, Registry.Save), repoint broken external .ccp -> .hordo dotfile symlinks and warn on unresolved .ccp links in hordo migrate, and flag broken config/manifest .ccp symlinks in hordo doctor (source items now FAIL instead of SKIP).
+
 ## 2026-12-21
 * 15:01 **Update**: Sync repo skills/rules/version metadata to hordo v0.73.1, fix verify.sh errexit bug, add harness/liveness/fuzz/macOS CI coverage
 

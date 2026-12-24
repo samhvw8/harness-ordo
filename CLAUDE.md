@@ -1,6 +1,6 @@
 # hordo - Harness Ordo
 
-**Current version: v0.73.1**
+**Current version: v0.73.2**
 
 Go CLI tool (`github.com/samhvw8/harness-ordo`) for managing profiles, cross-harness Hook IR, and multi-account isolation across unmodified AI coding harnesses (`claude`, `agy`, `codex`, `opencode`, `omp`, `pi`) via a central hub (`~/.hordo/`). Uses Cobra for CLI, go-toml/v2 for TOML config, gopkg.in/yaml.v3 for YAML, and Bubble Tea for interactive TUI selection.
 

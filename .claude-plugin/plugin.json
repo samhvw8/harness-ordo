@@ -1,6 +1,6 @@
 {
   "name": "hordo",
   "description": "Harness Ordo — profile, hook-IR, and multi-account manager for unmodified AI coding harnesses",
-  "version": "0.73.1",
+  "version": "0.73.2",
   "skills": "./skills"
 }

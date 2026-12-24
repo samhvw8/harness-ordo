@@ -13,7 +13,7 @@ sources:
 
 # Schema
 
-Location: `~/.hordo/hordo.toml` (with read-only fallback to legacy `~/.hordo/ccp.toml` when `hordo.toml` is absent). Generate defaults with `hordo config init` (`hordo init` writes it too).
+Location: `~/.hordo/hordo.toml` (with read-only fallback to legacy `~/.hordo/ccp.toml` when `hordo.toml` is absent). Broken `hordo.toml`, `ccp.toml`, `hordo.lock`, or `ccp.lock` symlinks fail fast with a broken-symlink error instead of silently loading empty defaults. Generate defaults with `hordo config init` (`hordo init` writes it too).
 
 ```toml
 default_registry = "skills.sh"   # or "github"
